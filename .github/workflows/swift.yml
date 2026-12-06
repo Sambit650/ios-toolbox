@@ -43,7 +43,17 @@ jobs:
       - name: Build and Test
         run: |
           set -o pipefail
-          xcodebuild test \
+          if ! xcodebuild test \
             -scheme Toolbox-Package \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
-            | tail -n 200
+            > xcodebuild.log 2>&1; then
+            echo "::group::Errors"
+            grep -E "error:|\*\* .* FAILED \*\*|The following build commands failed|✘|Test.*failed" xcodebuild.log | sort -u | head -100 || true
+            echo "::endgroup::"
+            # Surface compiler errors as annotations on the run/PR.
+            grep -E "^/.*:[0-9]+:[0-9]+: error:" xcodebuild.log | sort -u | head -20 | \
+              sed -E 's#^([^:]+):([0-9]+):([0-9]+): error: (.*)#::error file=\1,line=\2,col=\3::\4#' || true
+            tail -n 50 xcodebuild.log
+            exit 1
+          fi
+          grep -E "Test run with|\*\* TEST" xcodebuild.log
