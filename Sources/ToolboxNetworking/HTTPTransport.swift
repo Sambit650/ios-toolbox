@@ -13,7 +13,55 @@ public protocol HTTPTransport: Sendable {
 
 extension URLSession: HTTPTransport {
   public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-    try await data(for: request, delegate: nil)
+    if #available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *) {
+      return try await data(for: request, delegate: nil)
+    }
+    return try await legacyData(for: request)
+  }
+
+  /// iOS 14 fallback: bridges `dataTask` to async/await, cancelling the task with the caller.
+  private func legacyData(for request: URLRequest) async throws -> (Data, URLResponse) {
+    let box = TaskBox()
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        let task = dataTask(with: request) { data, response, error in
+          if let error {
+            continuation.resume(throwing: error)
+          } else if let data, let response {
+            continuation.resume(returning: (data, response))
+          } else {
+            continuation.resume(throwing: URLError(.badServerResponse))
+          }
+        }
+        box.set(task)
+        task.resume()
+      }
+    } onCancel: {
+      box.cancel()
+    }
+  }
+}
+
+/// Holds the in-flight task so the cancellation handler can reach it from any thread.
+private final class TaskBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var task: URLSessionTask?
+  private var cancelled = false
+
+  func set(_ task: URLSessionTask) {
+    lock.lock()
+    self.task = task
+    let shouldCancel = cancelled
+    lock.unlock()
+    if shouldCancel { task.cancel() }
+  }
+
+  func cancel() {
+    lock.lock()
+    cancelled = true
+    let task = self.task
+    lock.unlock()
+    task?.cancel()
   }
 }
 
